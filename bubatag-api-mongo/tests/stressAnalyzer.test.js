@@ -1,3 +1,4 @@
+
 const { test, mock } = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -83,6 +84,7 @@ test('retorna erro 503 quando a IA responde com falha HTTP', async () => {
   const fetchMock = mock.method(global, 'fetch', async () => ({
     ok: false,
     status: 500,
+    text: async () => 'Erro interno do serviço de IA',
   }));
 
   try {

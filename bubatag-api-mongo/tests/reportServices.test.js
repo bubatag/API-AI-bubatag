@@ -1,24 +1,42 @@
+
 const { test, mock } = require('node:test');
 const assert = require('node:assert/strict');
+const mongoose = require('mongoose');
 
 const Usuario = require('../src/models/Usuario');
 const reportService = require('../src/services/reportServices');
 
 function criarUsuario(dados = [], historico_estresse = []) {
-  return {
+  const bubalinoId = new mongoose.Types.ObjectId();
+
+  return new Usuario({
+    nome: 'Produtor Teste',
+    email: 'teste@bubatag.com',
+    senha: 'senha-teste',
+    CCIR: 'CCIR-TESTE',
+
     coleiras: [
       {
         n_coleira: 'COL-TESTE-001',
         coleira_localizacao: 'Maquete Bubatag',
-        bubalino: {
-          n_etiqueta: 'ETQ-TESTE-001',
-          raca: 'Murrah',
-          dados,
-          historico_estresse,
-        },
+        IP: '192.168.1.100',
+        bubalino_id: bubalinoId,
       },
     ],
-  };
+
+    bubalinos: [
+      {
+        _id: bubalinoId,
+        nome: 'Bubalino Teste',
+        n_etiqueta: 'ETQ-TESTE-001',
+        raca: 'Murrah',
+        dt_nasc: new Date('2022-01-01'),
+        sexo: 'Fêmea',
+        dados,
+        historico_estresse,
+      },
+    ],
+  });
 }
 
 test('gera relatório com médias corretas das leituras', async () => {
@@ -27,7 +45,11 @@ test('gera relatório com médias corretas das leituras', async () => {
     { batimento_cardiaco: 90, temperatura: 40 },
   ]);
 
-  const consulta = mock.method(Usuario, 'findOne', async () => usuarioFake);
+  const consulta = mock.method(
+    Usuario,
+    'findOne',
+    async () => usuarioFake
+  );
 
   try {
     const resultado = await reportService.gerarRelatorioPorColeira(
@@ -54,43 +76,65 @@ test('conta os estados de estresse registrados', async () => {
     ]
   );
 
-  const consulta = mock.method(Usuario, 'findOne', async () => usuarioFake);
+  const consulta = mock.method(
+    Usuario,
+    'findOne',
+    async () => usuarioFake
+  );
 
   try {
     const resultado = await reportService.gerarRelatorioPorColeira(
       'COL-TESTE-001'
     );
 
-    assert.deepEqual(resultado.metricas.distribuicao_estados, {
-      Estressado: 2,
-      Normal: 1,
-    });
+    assert.deepEqual(
+      resultado.metricas.distribuicao_estados,
+      {
+        Estressado: 2,
+        Normal: 1,
+      }
+    );
 
-    assert.match(resultado.relatorio_clinico, /possíveis sinais de estresse/);
+    assert.match(
+      resultado.relatorio_clinico,
+      /possíveis sinais de estresse/
+    );
   } finally {
     consulta.mock.restore();
   }
 });
 
-test('não gera relatório quando não há leituras biométricas', async () => {
+test('retorna relatório sem métricas quando não existem leituras', async () => {
   const usuarioFake = criarUsuario([]);
 
-  const consulta = mock.method(Usuario, 'findOne', async () => usuarioFake);
+  const consulta = mock.method(
+    Usuario,
+    'findOne',
+    async () => usuarioFake
+  );
 
   try {
     const resultado = await reportService.gerarRelatorioPorColeira(
       'COL-TESTE-001'
     );
 
-    assert.equal(resultado.sucesso, false);
-    assert.match(resultado.mensagem, /insuficientes/i);
+    assert.equal(resultado.sucesso, true);
+    assert.equal(resultado.metricas.amostras_avaliadas, 0);
+    assert.equal(resultado.metricas.bpm_medio, null);
+    assert.equal(resultado.metricas.temperatura_media, null);
+    assert.deepEqual(resultado.metricas.distribuicao_estados, {});
+    assert.equal(resultado.relatorio_clinico, null);
   } finally {
     consulta.mock.restore();
   }
 });
 
 test('retorna erro 404 quando a coleira não pertence a nenhum usuário', async () => {
-  const consulta = mock.method(Usuario, 'findOne', async () => null);
+  const consulta = mock.method(
+    Usuario,
+    'findOne',
+    async () => null
+  );
 
   try {
     await assert.rejects(
