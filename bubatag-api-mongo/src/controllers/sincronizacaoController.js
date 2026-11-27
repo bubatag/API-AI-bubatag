@@ -1,15 +1,31 @@
 
+const mongoose = require('mongoose');
+
 const coleiraService = require('../services/coleiraService');
 const bubalinoService = require('../services/bubalinoService');
 const sincronizacaoService = require('../services/sincronizacaoService');
 
+// Monta a resposta padronizada para operações já concluídas.
+function respostaOperacaoConcluida(operacao, operationId, entidade, acao) {
+  return {
+    sucesso: true,
+    mensagem: 'Operação já sincronizada anteriormente.',
+    operationId,
+    entidade,
+    acao,
+    serverId: operacao.resultado?.serverId || null,
+    resultado: operacao.resultado?.resultado || null
+  };
+}
+
 class SincronizacaoController {
   async sincronizar(req, res, next) {
-    let operacao = null;
+    const usuarioId = req.usuario.id || req.usuario._id;
+
+    let operacaoAdquirida = false;
+    let session = null;
 
     try {
-      const usuarioId = req.usuario.id || req.usuario._id;
-
       const { operationId, entidade, acao, dados } = req.body;
 
       // 1. Validar os dados recebidos.
@@ -46,12 +62,12 @@ class SincronizacaoController {
       const idOperacao = operationId.trim();
 
       // 2. Consultar se a operação já existe.
-      operacao = await sincronizacaoService.buscar(
+      let operacao = await sincronizacaoService.buscar(
         usuarioId,
         idOperacao
       );
 
-      // Verifica se o identificador não está sendo reutilizado
+      // Impedir reutilização do mesmo operationId
       // para outra entidade ou ação.
       if (
         operacao &&
@@ -63,30 +79,19 @@ class SincronizacaoController {
         });
       }
 
-      // 3. Se já foi concluída, devolver o resultado armazenado.
+      // 3. Se já foi concluída, devolver o resultado anterior.
       if (operacao?.status === 'concluida') {
-        return res.status(200).json({
-          sucesso: true,
-          mensagem: 'Operação já sincronizada anteriormente.',
-          operationId: idOperacao,
-          entidade,
-          acao,
-          serverId: operacao.resultado?.serverId || null,
-          resultado: operacao.resultado?.resultado || null
-        });
+        return res.status(200).json(
+          respostaOperacaoConcluida(
+            operacao,
+            idOperacao,
+            entidade,
+            acao
+          )
+        );
       }
 
-      // 4. Se ainda está sendo processada, não executar novamente.
-      if (operacao?.status === 'processando') {
-        return res.status(409).json({
-          sucesso: false,
-          mensagem: 'Esta operação já está sendo processada.',
-          operationId: idOperacao,
-          status: 'processando'
-        });
-      }
-
-      // 5. Se não existe, registrar uma nova operação.
+      // 4. Registrar uma nova operação, se ela ainda não existir.
       if (!operacao) {
         try {
           operacao = await sincronizacaoService.registrar({
@@ -95,9 +100,12 @@ class SincronizacaoController {
             entidade,
             acao
           });
+
+          // Esta requisição criou a operação e pode processá-la.
+          operacaoAdquirida = true;
+
         } catch (erroRegistro) {
-          // Outra requisição pode ter registrado a mesma operação
-          // entre a consulta e a criação.
+          // Outra requisição pode ter registrado a mesma operação.
           if (erroRegistro.code !== 11000) {
             throw erroRegistro;
           }
@@ -122,36 +130,27 @@ class SincronizacaoController {
           }
 
           if (operacao.status === 'concluida') {
-            return res.status(200).json({
-              sucesso: true,
-              mensagem: 'Operação já sincronizada anteriormente.',
-              operationId: idOperacao,
-              entidade,
-              acao,
-              serverId: operacao.resultado?.serverId || null,
-              resultado: operacao.resultado?.resultado || null
-            });
-          }
-
-          if (operacao.status === 'processando') {
-            return res.status(409).json({
-              sucesso: false,
-              mensagem: 'Esta operação já está sendo processada.',
-              operationId: idOperacao,
-              status: 'processando'
-            });
+            return res.status(200).json(
+              respostaOperacaoConcluida(
+                operacao,
+                idOperacao,
+                entidade,
+                acao
+              )
+            );
           }
         }
       }
 
-      // 6. Se a operação falhou anteriormente, tentar retomá-la.
-      if (operacao.status === 'falhou') {
+      // 5. Se a operação já existia, tentar assumir seu processamento.
+      // O serviço permite retomar operações com falha ou abandonadas
+      // há pelo menos cinco minutos.
+      if (!operacaoAdquirida) {
         operacao = await sincronizacaoService.retomar(
           usuarioId,
           idOperacao
         );
 
-        // Outra requisição pode ter retomado primeiro.
         if (!operacao) {
           const operacaoAtualizada = await sincronizacaoService.buscar(
             usuarioId,
@@ -159,23 +158,25 @@ class SincronizacaoController {
           );
 
           if (operacaoAtualizada?.status === 'concluida') {
-            return res.status(200).json({
-              sucesso: true,
-              mensagem: 'Operação já sincronizada anteriormente.',
-              operationId: idOperacao,
-              entidade,
-              acao,
-              serverId: operacaoAtualizada.resultado?.serverId || null,
-              resultado: operacaoAtualizada.resultado?.resultado || null
-            });
+            return res.status(200).json(
+              respostaOperacaoConcluida(
+                operacaoAtualizada,
+                idOperacao,
+                entidade,
+                acao
+              )
+            );
           }
 
           return res.status(409).json({
             sucesso: false,
-            mensagem: 'A operação já está sendo processada ou não pode ser retomada.',
-            operationId: idOperacao
+            mensagem: 'Esta operação já está sendo processada ou não pode ser retomada.',
+            operationId: idOperacao,
+            status: operacaoAtualizada?.status || 'desconhecido'
           });
         }
+
+        operacaoAdquirida = true;
       }
 
       const dadosComOperationId = {
@@ -183,77 +184,95 @@ class SincronizacaoController {
         operationId: idOperacao
       };
 
-      let registro;
-      let resultado;
+      // 6. Iniciar a transação MongoDB.
+      session = await mongoose.startSession();
 
-      // 7. Executar o cadastro usando os serviços existentes.
-      if (entidade === 'coleira') {
-        registro = await coleiraService.cadastrarParaUsuario(
-          usuarioId,
-          dadosComOperationId
-        );
+      let respostaFinal = null;
 
-        resultado = registro.toObject
-          ? registro.toObject()
-          : registro;
-      } else {
-        console.log('[SYNC BUBALINO] Dados recebidos pelo controller:', {
-          raca: dadosComOperationId.raca,
-          n_etiqueta: dadosComOperationId.n_etiqueta,
-          dt_nasc: dadosComOperationId.dt_nasc,
-          sexo: dadosComOperationId.sexo,
-          coleira_id: dadosComOperationId.coleira_id,
-          operationId: dadosComOperationId.operationId
-        });
+      await session.withTransaction(async () => {
+        let registro;
+        let resultado;
 
-        const cadastro = await bubalinoService.cadastrar(
-          usuarioId,
-          dadosComOperationId
-        );
+        // 7. Executar o cadastro dentro da transação.
+        if (entidade === 'coleira') {
+          registro = await coleiraService.cadastrarParaUsuario(
+            usuarioId,
+            dadosComOperationId,
+            session
+          );
 
-        registro = cadastro.bubalino;
-
-        resultado = {
-          bubalino: registro.toObject
+          resultado = registro.toObject
             ? registro.toObject()
-            : registro,
+            : registro;
 
-          coleira: cadastro.coleira
-            ? (
-                cadastro.coleira.toObject
-                  ? cadastro.coleira.toObject()
-                  : cadastro.coleira
-              )
-            : null
+        } else {
+          const cadastro = await bubalinoService.cadastrar(
+            usuarioId,
+            dadosComOperationId,
+            session
+          );
+
+          registro = cadastro.bubalino;
+
+          resultado = {
+            bubalino: registro.toObject
+              ? registro.toObject()
+              : registro,
+
+            coleira: cadastro.coleira
+              ? (
+                  cadastro.coleira.toObject
+                    ? cadastro.coleira.toObject()
+                    : cadastro.coleira
+                )
+              : null
+          };
+        }
+
+        // 8. Garantir que o cadastro gerou um identificador.
+        const serverId = registro?._id
+          ? String(registro._id)
+          : null;
+
+        if (!serverId) {
+          throw new Error(
+            'O cadastro foi executado, mas não retornou um serverId válido.'
+          );
+        }
+
+        // 9. Concluir a operação na mesma transação do cadastro.
+        await sincronizacaoService.concluir(
+          usuarioId,
+          idOperacao,
+          {
+            serverId,
+            resultado
+          },
+          session
+        );
+
+        respostaFinal = {
+          sucesso: true,
+          mensagem: 'Operação sincronizada com sucesso.',
+          operationId: idOperacao,
+          entidade,
+          acao,
+          serverId,
+          resultado
         };
-      }
-
-      // 8. Guardar o resultado para os próximos reenvios.
-      const serverId = registro?._id
-        ? String(registro._id)
-        : null;
-
-      await sincronizacaoService.concluir(operacao, {
-        serverId,
-        resultado
       });
 
-      return res.status(200).json({
-        sucesso: true,
-        mensagem: 'Operação sincronizada com sucesso.',
-        operationId: idOperacao,
-        entidade,
-        acao,
-        serverId,
-        resultado
-      });
+      // A resposta só é enviada depois que a transação for confirmada.
+      return res.status(200).json(respostaFinal);
 
     } catch (erro) {
-      // 9. Registrar a falha para permitir uma nova tentativa.
-      if (operacao && operacao.status === 'processando') {
+      // 10. Se houve falha, registrar fora da transação.
+      // A atualização só altera operações que ainda estão processando.
+      if (operacaoAdquirida) {
         try {
           await sincronizacaoService.marcarFalha(
-            operacao,
+            usuarioId,
+            req.body.operationId?.trim(),
             erro
           );
         } catch (erroAoRegistrarFalha) {
@@ -265,6 +284,11 @@ class SincronizacaoController {
       }
 
       next(erro);
+
+    } finally {
+      if (session) {
+        await session.endSession();
+      }
     }
   }
 }

@@ -111,7 +111,8 @@ function iniciarVinculo(coleira, bubalinoId) {
 
 class BubalinoService {
   // Cadastra um bubalino e associa a uma coleira.
-  async cadastrar(usuarioId, dados) {
+  // A sessão é opcional para preservar o cadastro online normal.
+  async cadastrar(usuarioId, dados, session = null) {
     const coleiraId = String(dados?.coleira_id || '').trim();
 
     if (!coleiraId) {
@@ -124,7 +125,8 @@ class BubalinoService {
     return coleiraService.associarBubalino(
       usuarioId,
       coleiraId,
-      dados
+      dados,
+      session
     );
   }
 
@@ -267,7 +269,6 @@ class BubalinoService {
       throw criarErro('Usuário não encontrado.', 404);
     }
 
-    // Localiza o animal sem depender da existência de uma coleira.
     const bubalino = usuario.bubalinos.id(bubalinoId);
 
     if (!bubalino || bubalino.excluido_em) {
@@ -283,29 +284,24 @@ class BubalinoService {
 
     const dataExclusao = new Date();
 
-    // Copia o cadastro completo antes de removê-lo.
     const cadastroArquivado = bubalino.toObject();
     cadastroArquivado.excluido_em = dataExclusao;
 
-    // Localiza todas as coleiras que apontam para este bubalino.
     const coleirasVinculadas = (usuario.coleiras || []).filter(
       (coleira) =>
         String(coleira.bubalino_id || '') === String(bubalino._id)
     );
 
-    // Encerra os vínculos e limpa as referências nas coleiras.
     coleirasVinculadas.forEach((coleira) => {
       encerrarVinculo(coleira, bubalino._id);
     });
 
-    // Arquiva o cadastro completo do bubalino.
     usuario.bubalinos_excluidos.push({
       id_original: bubalino._id,
       cadastro: cadastroArquivado,
       data_exclusao: dataExclusao,
     });
 
-    // Remove o animal da lista operacional.
     usuario.bubalinos.pull(bubalino._id);
 
     await usuario.save();

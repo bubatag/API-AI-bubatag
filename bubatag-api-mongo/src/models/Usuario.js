@@ -206,6 +206,30 @@ const ColeiraExcluidaSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// Registro das operações recebidas pela sincronização offline.
+const OperacaoProcessadaSchema = new mongoose.Schema(
+  {
+    operationId: {
+      type: String,
+      required: true
+    },
+    entidade: {
+      type: String,
+      enum: ['coleira', 'bubalino'],
+      required: true
+    },
+    serverId: {
+      type: mongoose.Schema.Types.ObjectId,
+      required: true
+    },
+    processadaEm: {
+      type: Date,
+      default: Date.now
+    }
+  },
+  { _id: false }
+);
+
 const UsuarioSchema = new mongoose.Schema(
   {
     nome: {
@@ -252,6 +276,12 @@ const UsuarioSchema = new mongoose.Schema(
     // Esses registros ficam disponíveis somente para consulta.
     coleiras_excluidas: {
       type: [ColeiraExcluidaSchema],
+      default: []
+    },
+
+    // Operações offline já processadas pela API.
+    operacoes_processadas: {
+      type: [OperacaoProcessadaSchema],
       default: []
     }
   },
